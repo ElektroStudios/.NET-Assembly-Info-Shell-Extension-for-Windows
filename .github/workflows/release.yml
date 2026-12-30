@@ -1,0 +1,163 @@
+# Builds the shell extension and prepares its complete Inno Setup distribution.
+# Releases are never published automatically; draft mode requires manual publication.
+name: Publish Release
+
+on:
+  # Expose the Run workflow button in the GitHub Actions interface.
+  workflow_dispatch:
+    inputs:
+      # build-only: generate downloadable files without creating a tag or release.
+      # draft: create a draft release for manual review and publication.
+      mode:
+        description: Publication mode
+        type: choice
+        required: true
+        default: build-only
+        options:
+          - build-only
+          - draft
+
+# Default to read-only access.
+permissions:
+  contents: read
+
+jobs:
+  # Build the solution using the restore and MSBuild commands from AppVeyor.
+  build:
+    runs-on: windows-2025-vs2026
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          submodules: recursive
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2.0.0
+
+      - name: Restore and build solution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $solution = 'Source/NET Assembly Info ShellEx.sln'
+
+          # Restore dependencies before building the .NET Framework 4.8.1 solution.
+          & nuget.exe restore $solution
+          if ($LASTEXITCODE -ne 0) {
+              throw "NuGet restore failed: $LASTEXITCODE"
+          }
+
+          & msbuild.exe $solution /p:Configuration=Release /maxcpucount
+          if ($LASTEXITCODE -ne 0) {
+              throw "MSBuild failed: $LASTEXITCODE"
+          }
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & dotnet test 'Source/NET Assembly Info ShellEx.sln' -c Release --no-build
+          if ($LASTEXITCODE -ne 0) {
+              throw "Tests failed: $LASTEXITCODE"
+          }
+
+      - name: Stage application binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          # Only ship the shell extension output, not the test or preview projects.
+          $source = Join-Path $env:GITHUB_WORKSPACE 'Source/NET Assembly Info ShellEx/bin/Release'
+          $target = Join-Path $env:RUNNER_TEMP 'application'
+          New-Item -ItemType Directory -Path $target | Out-Null
+          Get-ChildItem -LiteralPath $source -Force |
+              Copy-Item -Destination $target -Recurse -Force
+
+          # Include the registration utility and its configuration from the repository.
+          $registration = Join-Path $env:GITHUB_WORKSPACE 'SharpShell'
+          foreach ($name in @('ServerRegistrationManager.exe', 'ServerRegistrationManager.exe.config')) {
+              Copy-Item -LiteralPath (Join-Path $registration $name) -Destination $target -Force
+          }
+
+          # The manual install and uninstall scripts are copied by the VB project.
+          foreach ($name in @('AssemblyInfo.dll', 'SharpShell.dll', '# INSTALL.cmd', '# UNINSTALL.cmd', 'ServerRegistrationManager.exe', 'ServerRegistrationManager.exe.config')) {
+              if (-not (Test-Path -LiteralPath (Join-Path $target $name) -PathType Leaf)) {
+                  throw "Required distribution file missing: $name"
+              }
+          }
+
+      - name: Include supplementary distribution resources
+        shell: python
+        run: |
+          import os
+          import zipfile
+          from pathlib import Path
+
+          # Preserve the installer icon and explicitly selected sample assemblies.
+          # Never copy previously compiled application DLLs from the legacy ZIP.
+          archive_path = Path(os.environ['GITHUB_WORKSPACE']) / '# Inno-Setup Source-Code.zip'
+          target = Path(os.environ['RUNNER_TEMP']) / 'application'
+          resources = (
+              'uninstall.ico',
+              'Test Assemblies/.Readme.txt',
+              'Test Assemblies/Dll (AnyCPU).dll',
+              'Test Assemblies/Dll (x64).dll',
+              'Test Assemblies/Dll (x86).dll',
+              'Test Assemblies/netstandard.dll',
+              'Test Assemblies/WinExe (AnyCPU).exe',
+              'Test Assemblies/WinExe (AnyCPU_ Prefer 32-Bit).exe',
+              'Test Assemblies/WinExe (x64).exe',
+              'Test Assemblies/WinExe (x86).exe',
+          )
+          with zipfile.ZipFile(archive_path) as archive:
+              for relative_path in resources:
+                  entry = archive.getinfo(f'{{app}}/{relative_path}')
+                  if entry.is_dir():
+                      raise ValueError(f'Expected a distribution file: {entry.filename}')
+                  destination = target / relative_path
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  destination.write_bytes(archive.read(entry))
+                  print(f'Included supplementary resource: {relative_path}')
+
+      - name: Upload application binaries
+        uses: actions/upload-artifact@v4
+        with:
+          # Intermediate artifact consumed by the reusable release workflow.
+          name: application
+          path: ${{ runner.temp }}/application/
+          if-no-files-found: error
+          # Include the sample assemblies directory's .Readme.txt.
+          include-hidden-files: true
+          retention-days: 1
+
+  # Package the freshly built application and optionally create a draft release.
+  release:
+    needs: build
+    permissions:
+      contents: write
+    uses: ElektroStudios/Reusable-Workflows/.github/workflows/inno-setup-release.yml@main
+    with:
+      # Exact path and capitalization of the existing installer archive.
+      installer-archive: '# Inno-Setup Source-Code.zip'
+
+      # Repository-relative path to the version-specific release notes.
+      changelog-path: 'Docs/CHANGELOG.md'
+
+      # The shell extension is a DLL. Read its Windows FileVersion, not the
+      # version of the registration utility or the development preview executable.
+      executable: 'AssemblyInfo.dll'
+
+      # Distribution filename prefix. The detected version is appended automatically.
+      asset-prefix: 'NET.Assembly.Info'
+
+      # Name of the intermediate artifact containing the staged distribution files.
+      artifact-name: application
+
+      # This legacy source ZIP contains old binaries under {app}. Discard them
+      # and replace the entire payload with the freshly staged application files.
+      # The original tracked archive remains unchanged.
+      replace-app-payload: true
+
+      # Both modes always generate the installer and application ZIP.
+      mode: ${{ inputs.mode }}
