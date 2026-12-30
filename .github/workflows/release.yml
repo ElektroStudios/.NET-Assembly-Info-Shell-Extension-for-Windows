@@ -91,12 +91,11 @@ jobs:
         shell: python
         run: |
           import os
-          import zipfile
           from pathlib import Path
 
-          # Preserve the installer icon and explicitly selected sample assemblies.
-          # Never copy previously compiled application DLLs from the legacy ZIP.
-          archive_path = Path(os.environ['GITHUB_WORKSPACE']) / '# Inno-Setup Source-Code.zip'
+          # Stage the tracked uninstall icon and explicitly selected sample assemblies.
+          # Never copy previously compiled application binaries from the installer archive.
+          workspace = Path(os.environ['GITHUB_WORKSPACE'])
           target = Path(os.environ['RUNNER_TEMP']) / 'application'
           resources = (
               'uninstall.ico',
@@ -110,15 +109,22 @@ jobs:
               'Test Assemblies/WinExe (x64).exe',
               'Test Assemblies/WinExe (x86).exe',
           )
-          with zipfile.ZipFile(archive_path) as archive:
-              for relative_path in resources:
-                  entry = archive.getinfo(f'{{app}}/{relative_path}')
-                  if entry.is_dir():
-                      raise ValueError(f'Expected a distribution file: {entry.filename}')
-                  destination = target / relative_path
-                  destination.parent.mkdir(parents=True, exist_ok=True)
-                  destination.write_bytes(archive.read(entry))
-                  print(f'Included supplementary resource: {relative_path}')
+          for relative_path in resources:
+              root = 'Assets' if relative_path == 'uninstall.ico' else 'Samples'
+              source = workspace / root / relative_path
+              if not source.is_file():
+                  raise FileNotFoundError(f'Missing tracked distribution resource: {source}')
+              data = source.read_bytes()
+              if relative_path == 'uninstall.ico' and (len(data) < 6 or data[:4] != bytes((0, 0, 1, 0))):
+                  raise ValueError(f'Invalid icon resource: {source}')
+              destination = target / relative_path
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              if destination.exists():
+                  if not destination.is_file() or destination.read_bytes() != data:
+                      raise ValueError(f'Conflicting distribution resource: {relative_path}')
+              else:
+                  destination.write_bytes(data)
+              print(f'Included tracked supplementary resource: {relative_path}')
 
       - name: Upload application binaries
         uses: actions/upload-artifact@v4
@@ -165,7 +171,7 @@ jobs:
       # This legacy source ZIP contains old binaries under {app}. Discard them
       # and replace the entire payload with the freshly staged application files.
       # The original tracked archive remains unchanged.
-      replace-app-payload: true
+      replace-app-payload: false
 
       # Both modes always generate the installer and application ZIP.
       mode: ${{ inputs.mode }}
