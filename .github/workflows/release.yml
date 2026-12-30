@@ -159,11 +159,11 @@ jobs:
 
       # Preserve the project's established distribution naming convention.
       # {version} is resolved from the DLL's Windows FileVersion.
-      installer-name-format: '{prefix} v{version} SETUP.exe'
-      archive-name-format: '{prefix} v{version} PORTABLE.zip'
+      installer-name-format: '{prefix} {version} SETUP.exe'
+      archive-name-format: '{prefix} {version} PORTABLE.zip'
 
       # Updated installer source archive, included in the Actions preview only.
-      source-archive-name-format: '{prefix} v{version} INNO-SOURCE.zip'
+      source-archive-name-format: '{prefix} {version} INNO-SOURCE.zip'
 
       # Name of the intermediate artifact containing the staged distribution files.
       artifact-name: application
