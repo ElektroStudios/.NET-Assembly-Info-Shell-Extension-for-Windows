@@ -1,6 +1,7 @@
 # Builds the shell extension and prepares its complete Inno Setup distribution.
 # Releases are never published automatically; draft mode requires manual publication.
 name: Publish Release
+run-name: Publish Release (${{ inputs.mode == '📝 Build and create draft release' && '📝 Build and create draft release' || '📦 Build only' }})
 
 on:
   # Expose the Run workflow button in the GitHub Actions interface.
@@ -9,13 +10,13 @@ on:
       # build-only: generate downloadable files without creating a tag or release.
       # draft: create a draft release for manual review and publication.
       mode:
-        description: Publication mode
+        description: 'Build the installer and portable ZIP, and optionally create a draft release.'
         type: choice
         required: true
-        default: build-only
+        default: '📦 Build only (no release or tag)'
         options:
-          - build-only
-          - draft
+          - '📦 Build only (no release or tag)'
+          - '📝 Build and create draft release'
 
 # Default to read-only access.
 permissions:
@@ -32,7 +33,7 @@ jobs:
       changelog-path: 'Docs/CHANGELOG.md'
       executable: 'AssemblyInfo.dll'
       replace-app-payload: false
-      mode: ${{ inputs.mode }}
+      mode: ${{ inputs.mode == '📝 Build and create draft release' && 'draft' || inputs.mode == '📦 Build only (no release or tag)' && 'build-only' || inputs.mode }}
 
   # Build the solution using the restore and MSBuild commands from AppVeyor.
   build:
@@ -198,4 +199,4 @@ jobs:
       replace-app-payload: false
 
       # Both modes always generate the installer and application ZIP.
-      mode: ${{ inputs.mode }}
+      mode: ${{ inputs.mode == '📝 Build and create draft release' && 'draft' || inputs.mode == '📦 Build only (no release or tag)' && 'build-only' || inputs.mode }}
